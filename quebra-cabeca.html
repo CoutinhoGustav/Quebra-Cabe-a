@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quebra-cabeça: arraste e monte</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    body{background:#f8f9fa}
+    .app{max-width:1100px;margin:36px auto}
+    .preview{border:1px dashed #ccc;min-height:120px;display:flex;align-items:center;justify-content:center;background:white}
+    #puzzleArea{position:relative;background:#222;overflow:hidden;margin-top:1rem;border-radius:6px}
+    .piece{position:absolute;touch-action:none;cursor:grab;border:1px solid rgba(0,0,0,0.12);box-shadow:0 2px 6px rgba(0,0,0,0.2);background-repeat:no-repeat;background-size:contain}
+    .placed{cursor:default;box-shadow:none;border:none}
+    .controls .form-range{width:160px}
+    #controlsRow .btn{white-space:nowrap}
+    .hint{font-size:.9rem;color:#666}
+  </style>
+</head>
+<body>
+  <div class="app container">
+    <div class="card p-3">
+      <h3 class="mb-2">Quebra-cabeça</h3>
+      <div class="row g-3">
+        <div class="col-md-4">
+          <div class="mb-2">
+            <label class="form-label">Escolher imagem</label>
+            <input id="imgInput" class="form-control" type="file" accept="image/*">
+          </div>
+          <div class="mb-2">
+            <label class="form-label">Peças (mín 2)</label>
+            <input id="piecesInput" class="form-control" type="number" min="2" max="200" value="2">
+          </div>
+          <div class="mb-2 d-flex gap-2" id="controlsRow">
+            <button id="createBtn" class="btn btn-primary">Gerar</button>
+            <button id="shuffleBtn" class="btn btn-outline-secondary">Embaralhar</button>
+            <button id="resetBtn" class="btn btn-outline-danger">Reset</button>
+          </div>
+          <div class="mt-3">
+            <div class="preview" id="preview">Preview da imagem</div>
+            <div class="mt-2 hint">Depois de gerar, arraste as peças para montar o quebra-cabeça. As peças encaixam automaticamente se aproximadas.</div>
+          </div>
+        </div>
+        <div class="col-md-8">
+          <div id="puzzleWrapper">
+            <div id="puzzleArea" style="width:100%;height:520px"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const imgInput = document.getElementById('imgInput');
+  const preview = document.getElementById('preview');
+  const createBtn = document.getElementById('createBtn');
+  const puzzleArea = document.getElementById('puzzleArea');
+  const piecesInput = document.getElementById('piecesInput');
+  const shuffleBtn = document.getElementById('shuffleBtn');
+  const resetBtn = document.getElementById('resetBtn');
+
+  let image = new Image();
+  let pieces = [];
+  let cols = 0, rows = 0;
+  let pieceW = 0, pieceH = 0;
+  let placedCount = 0;
+  let containerW = 0, containerH = 0;
+
+  imgInput.addEventListener('change', e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    image = new Image();
+    image.onload = () => {
+      // show scaled preview
+      preview.innerHTML = '';
+      image.style.maxWidth = '100%';
+      image.style.maxHeight = '180px';
+      preview.appendChild(image);
+    };
+    image.src = url;
+  });
+
+  function clearPuzzle(){
+    puzzleArea.innerHTML = '';
+    pieces = [];
+    placedCount = 0;
+  }
+
+  function computeGrid(n){
+    // use aspect ratio to choose cols and rows so cols*rows >= n
+    const ar = image.naturalWidth / image.naturalHeight || 1;
+    let c = Math.round(Math.sqrt(n * ar));
+    if (c < 1) c = 1;
+    let r = Math.ceil(n / c);
+    while (c * r < n) r++;
+    return {c, r};
+  }
+
+  createBtn.addEventListener('click', () => {
+    if (!image || !image.src) { alert('Escolha uma imagem primeiro.'); return; }
+    const n = Math.max(2, parseInt(piecesInput.value) || 2);
+    const g = computeGrid(n);
+    cols = g.c; rows = g.r;
+    setupPuzzle(n);
+  });
+
+  function setupPuzzle(n){
+    clearPuzzle();
+    // set container size according to preview image natural ratio but limited to available width
+    const maxW = puzzleArea.clientWidth || 760;
+    const maxH = 520; // fixed height
+    const ar = image.naturalWidth / image.naturalHeight;
+    if (ar >= 1) {
+      containerW = Math.min(maxW, image.naturalWidth, 900);
+      containerH = Math.round(containerW / ar);
+      if (containerH > maxH) { containerH = maxH; containerW = Math.round(containerH * ar); }
+    } else {
+      containerH = Math.min(maxH, image.naturalHeight, 520);
+      containerW = Math.round(containerH * ar);
+      if (containerW > maxW) { containerW = maxW; containerH = Math.round(containerW / ar); }
+    }
+    puzzleArea.style.width = containerW + 'px';
+    puzzleArea.style.height = containerH + 'px';
+
+    pieceW = Math.floor(containerW / cols);
+    pieceH = Math.floor(containerH / rows);
+
+    // generate target positions grid (we may have extra cells if cols*rows > n; only use first n)
+    const totalCells = cols * rows;
+    for (let i = 0, used = 0; i < totalCells && used < n; i++){
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      const x = c * pieceW;
+      const y = r * pieceH;
+      const piece = createPiece(used, x, y, c, r);
+      pieces.push(piece);
+      puzzleArea.appendChild(piece.el);
+      used++;
+    }
+
+    // place all pieces shuffled around
+    shufflePieces();
+  }
+
+  function createPiece(index, x, y, cIndex, rIndex){
+    const el = document.createElement('div');
+    el.className = 'piece';
+    el.style.width = pieceW + 'px';
+    el.style.height = pieceH + 'px';
+    el.dataset.index = index;
+    el.dataset.targetX = x; el.dataset.targetY = y;
+    el.dataset.col = cIndex; el.dataset.row = rIndex;
+    el.style.backgroundImage = `url(${image.src})`;
+    // background-size must match the displayed full image dimension
+    el.style.backgroundSize = `${containerW}px ${containerH}px`;
+    el.style.backgroundPosition = `-${cIndex * pieceW}px -${rIndex * pieceH}px`;
+    el.style.zIndex = 1000 + index;
+
+    // pointer drag
+    let offsetX=0, offsetY=0, startX=0, startY=0, dragging=false;
+    function onPointerDown(ev){
+      if (el.classList.contains('placed')) return;
+      dragging = true; el.setPointerCapture(ev.pointerId);
+      el.style.cursor = 'grabbing';
+      startX = ev.clientX; startY = ev.clientY;
+      const rect = el.getBoundingClientRect();
+      offsetX = ev.clientX - rect.left; offsetY = ev.clientY - rect.top;
+      // bring to top
+      el.style.zIndex = 2000;
+    }
+    function onPointerMove(ev){
+      if (!dragging) return;
+      const parentRect = puzzleArea.getBoundingClientRect();
+      const left = ev.clientX - parentRect.left - offsetX;
+      const top = ev.clientY - parentRect.top - offsetY;
+      el.style.left = left + 'px'; el.style.top = top + 'px';
+    }
+    function onPointerUp(ev){
+      if (!dragging) return; dragging=false; el.releasePointerCapture(ev.pointerId);
+      el.style.cursor = 'grab';
+      // check snap
+      const left = parseFloat(el.style.left || 0);
+      const top = parseFloat(el.style.top || 0);
+      const tx = parseFloat(el.dataset.targetX);
+      const ty = parseFloat(el.dataset.targetY);
+      const dx = left - tx; const dy = top - ty;
+      const dist = Math.hypot(dx, dy);
+      const snapThreshold = Math.max(pieceW, pieceH) * 0.45;
+      if (dist <= snapThreshold){
+        // snap
+        el.style.left = tx + 'px'; el.style.top = ty + 'px';
+        el.classList.add('placed');
+        el.style.zIndex = 500;
+        el.style.cursor = 'default';
+        placedCount++;
+        checkWin();
+      }
+    }
+    el.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+
+    // initial random pos
+    el.style.left = '0px'; el.style.top = '0px';
+
+    return {el, index, targetX:x, targetY:y};
+  }
+
+  function shufflePieces(){
+    // randomize positions inside container
+    const padding = 8;
+    const positions = [];
+    const n = pieces.length;
+    // create an array of random positions around the puzzle (inside the container but scattered)
+    for (let i=0;i<n;i++){
+      const left = Math.floor(Math.random() * (containerW - pieceW - padding*2)) + padding;
+      const top = Math.floor(Math.random() * (containerH - pieceH - padding*2)) + padding;
+      positions.push({left, top});
+    }
+    // assign shuffled positions ensuring not to place them directly in correct spot
+    for (let i=0;i<n;i++){
+      const p = positions[i];
+      const piece = pieces[i].el;
+      // if too close to target, shift
+      const tx = parseFloat(piece.dataset.targetX), ty = parseFloat(piece.dataset.targetY);
+      if (Math.hypot(p.left - tx, p.top - ty) < Math.max(pieceW,pieceH)*0.6){
+        p.left = (p.left + pieceW*2) % (containerW - pieceW);
+        p.top = (p.top + pieceH*2) % (containerH - pieceH);
+      }
+      piece.style.left = p.left + 'px'; piece.style.top = p.top + 'px';
+      piece.classList.remove('placed');
+      piece.style.zIndex = 1000 + i;
+    }
+    placedCount = 0;
+  }
+
+  shuffleBtn.addEventListener('click', () => {
+    if (pieces.length === 0) return; shufflePieces();
+  });
+
+  resetBtn.addEventListener('click', () => {
+    clearPuzzle();
+    preview.innerHTML = 'Preview da imagem';
+    imgInput.value = '';
+  });
+
+  function checkWin(){
+    if (placedCount === pieces.length){
+      setTimeout(()=> alert('Parabéns — quebra-cabeça completo!'), 150);
+    }
+  }
+
+  // make puzzle responsive on window resize (keeps piece positions but resizes container)
+  window.addEventListener('resize', ()=>{
+    // do nothing for simplicity — user can re-generate
+  });
+
+})();
+</script>
+</body>
+</html>
